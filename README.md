@@ -1,4 +1,4 @@
-# 辩论赛导播 · 短队名表服务（FastAPI + SQLite + Docker Compose）
+# 辩论赛导播 · 短队名表与候问服务（FastAPI + SQLite + Docker Compose）
 
 辩论赛导播为每场画面配置短队名：受理**对阵 + 至多 16 支队伍（含候补）**，
 每队可报**至多 3 个简称**；排出的队名表保证**同队跨场同一个简称、同场两队不重名**。
@@ -6,6 +6,13 @@
 临时换队可**一次调整多场未上屏对阵**，在保住锁定简称的前提下，
 使“换队前后都参赛的队”改名数最少，并列出改名队与新简称；**排不出则整体退回**，
 继续用原对阵和队名表。登记与换队并发时，各自按**入账（提交事务）时的状态**判断。
+
+**候问（已上屏场次）**：观众可向已上屏场次提交候问（原题），也可用观众编号支持
+已有原题；导播可把两道原题标为**同题**（标错可撤销这条关系）。能沿同题关系连起来
+的原题算一组，**同一观众在组内只计一次支持**。候问榜按支持人数从高到低列出各组及
+原题；主持人按原题编号取题，成功即记为已问，**组里只要有题问过，整组从榜上隐藏，
+直接取组内别的题也会被退回**；撤销关系拆组后，没有题问过的组恢复上榜。支持、改同题
+关系和取题可同时提交，全部按**入账时的分组与已问记录**线性化判断。
 
 - 交互文档：启动后打开 <http://localhost:8000/docs>（Swagger UI），另有 `/redoc` 与首页 `/`
 - 持久化：SQLite（WAL），文件路径由 `DEBATE_DB` 指定，容器内为 `/data/debate.db`（命名卷）
@@ -46,8 +53,9 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 ```bash
 pip install pytest httpx        # httpx 已在 requirements 中（TestClient/实测脚本使用）
-pytest -q                        # 21 个用例：求解器、API、真线程并发赛跑
-python scripts/live_check.py     # 起真实 uvicorn 跑完整剧情，转录到 docs/live_check_transcript.txt
+pytest -q                        # 35 个用例：求解器、API、候问、真线程并发赛跑
+python scripts/live_check.py     # 起真实 uvicorn 跑队名表完整剧情，转录到 docs/live_check_transcript.txt
+python scripts/live_qna_check.py # 候问端到端（含撤销同题、并发取题），转录到 docs/live_qna_transcript.txt
 ```
 
 ## 三、在 /docs 上的推荐演示路径
@@ -75,6 +83,19 @@ python scripts/live_check.py     # 起真实 uvicorn 跑完整剧情，转录到
    （把只有单简称“同阈”的 t_y/t_z 配成 m2）→ `409 SWAP_INFEASIBLE`，
    原对阵与队名表不变，`/api/events` 可见 `swap_rejected` 留痕。
 
+### 候问演示路径（`/docs` 的「候问」分组）
+
+1. 先 `POST /api/register` 让至少一场（如 m1）上屏——候问只受理**已上屏**场次。
+2. `POST /api/questions` 提交若干候问，记下返回的 `question_id`（编号库内单调，
+   重开/清空赛程后旧号失效）。
+3. `POST /api/questions/{id}/supports` 让不同观众编号支持；再 `POST /api/questions/links`
+   把两道同义原题标为同题，观察同组支持人数自动去重（同观众组内只计一次）。
+4. `GET /api/questions/board` 看候问榜：按支持人数降序，并列按组内最小原题号升序。
+5. `POST /api/questions/{id}/pick` 主持人取题：成功记已问，整组下榜；再取同组题得到
+   `409 QUESTION_GROUP_ALREADY_ASKED`。
+6. `DELETE /api/questions/links/{link_id}` 撤销同题关系：拆组后没有题问过的组重新上榜。
+7. 全程 `GET /api/events` 可看 `question_*` 审计事件，首页 `/` 有只读候问榜面板。
+
 ## 四、HTTP API 一览
 
 | 方法 | 路径 | 说明 |
@@ -89,6 +110,13 @@ python scripts/live_check.py     # 起真实 uvicorn 跑完整剧情，转录到
 | POST | `/api/demo/seed` | 载入内置剧情（`canonical` / `infeasible`） |
 | POST | `/api/demo/reset` | 清空状态 |
 | POST | `/api/demo/cross-swap` / `race-swap` / `lock-preserve-swap` | 剧情快捷动作 |
+| POST | `/api/questions` | 观众向已上屏场次提交候问（原题） |
+| GET | `/api/questions/board` | 候问榜：同题组按支持人数降序，已问组整组隐藏 |
+| GET | `/api/questions` | 导播视角：全部原题（含已问/已隐藏）与同题边 |
+| POST | `/api/questions/{id}/supports` | 观众编号支持原题；同题组内同观众只计一次（幂等） |
+| POST | `/api/questions/links` | 导播把两道原题标为同题（无向，幂等） |
+| DELETE | `/api/questions/links/{link_id}` | 撤销一条同题关系，拆组后无已问题的组恢复上榜 |
+| POST | `/api/questions/{id}/pick` | 主持人取题；成功记已问，组内有题已问则整组退回 |
 
 ### `POST /api/setup` 示例
 
@@ -141,33 +169,88 @@ python scripts/live_check.py     # 起真实 uvicorn 跑完整剧情，转录到
 `409 SWAP_INFEASIBLE`（排不出，整批回滚，原表不动）、`400 DUPLICATE_CHANGE/TEAM_NOT_FOUND/SELF_MATCH`、
 `404 MATCH_NOT_FOUND`。
 
+### 候问接口示例与规则
+
+提交（场次必须已上屏，否则 `409 MATCH_NOT_SCREENED`；场次不存在 `404 MATCH_NOT_FOUND`）：
+
+```json
+POST /api/questions
+{"match_id": "m1", "audience_id": "viewer-7", "text": "自由辩时长能否延长？"}
+```
+
+支持（同题组内同一观众只计一次；对同题或同组另一题重复提交返回 `idempotent:true`）：
+
+```json
+POST /api/questions/3/supports
+{"audience_id": "viewer-7"}
+```
+
+同题关系（无向，服务端规范化为 low/high；重复提交幂等；自己标自己 `400 SELF_LINK`）：
+
+```json
+POST /api/questions/links
+{"question_id_a": 3, "question_id_b": 5}
+```
+
+撤销：`DELETE /api/questions/links/{link_id}`（重复撤销 `404 LINK_NOT_FOUND`）。
+取题：`POST /api/questions/3/pick`，成功返回 `asked_at/event_seq`；
+`409 QUESTION_ALREADY_ASKED`（该题已问）、`409 QUESTION_GROUP_ALREADY_ASKED`
+（同题组内别的题已问，整组下榜）、`404 QUESTION_NOT_FOUND`（编号不存在或随旧赛程失效）。
+所有被退回的取题另写 `question_pick_rejected` 审计事件。
+
+`GET /api/questions/board` 响应要点：
+
+```json
+{
+  "groups": [
+    {"group_root": 3, "support_count": 3, "supporters": ["v1", "v2", "v3"],
+     "question_count": 2, "any_asked": false, "asked_question_ids": [],
+     "questions": [{"question_id": 3, "match_id": "m1", "audience_id": "a1",
+                    "text": "…", "supporter_count": 2, "supporters": ["v1","v2"],
+                    "asked": false, "asked_at": null, "created_at": "…"}]}
+  ],
+  "visible_group_count": 1, "hidden_group_count": 0, "total_question_count": 2,
+  "links": [{"id": 1, "low_id": 3, "high_id": 5, "created_at": "…"}]
+}
+```
+
+排序：`support_count` 降序，并列按 `group_root`（组内最小原题号）升序。
+组根是并查集连通分量中的最小题目编号；撤销关系即删边，分量自动重算。
+
 ## 五、一致性与并发模型
 
 - 每个写请求一个 SQLite 连接，事务以 `BEGIN IMMEDIATE` 开始：立即取写锁，
-  并发的登记/换队在数据库层串行化；后入账事务读到的一定是先入账事务已提交的状态，
-  即“按各自入账时的状态判断”。`busy_timeout=30s`，WAL 模式。
+  并发的登记/换队、以及候问的**支持/同题关系/取题**在数据库层串行化；后入账事务读到的
+  一定是先入账事务已提交的状态，即“按各自入账时的状态判断”。`busy_timeout=30s`，WAL 模式。
+- 候问榜在单个只读快照事务（`BEGIN`）内装配，分组（并查集连通分量）、支持去重与已问判断
+  取自**同一份已入账状态**，不会读到写到一半的中间态。
 - 校验、求解、写入在同一事务；失败即 `ROLLBACK`，业务状态不变；
-  被退回的换队另写 `swap_rejected` 审计事件（同事务留痕后提交）。
+  被退回的换队/取题另写 `swap_rejected` / `question_pick_rejected` 审计事件（同事务留痕后提交）。
 - 求解器（`app/solver.py`）是**精确**算法而非贪心：位域 + `!=` 单值传播 +
   MRV 变量序 + 偏好值序 + 分支限界，规模 ≤16 队 / 每域 ≤3 值，实测节点数十至数百。
   目标字典序：① 换队前后都参赛的队中改名数最少；② 全表相对旧表变动队数最少（稳定 tie-break）。
   已用 40 个随机小实例与暴力枚举比对最优值（`tests/test_solver.py`）。
+- 候问题号用 SQLite `AUTOINCREMENT` 单调分配；`/api/setup`、`/api/demo/seed`、
+  `/api/demo/reset` 在同一事务清空 `questions/question_supports/question_links`
+  （不重置序列），旧编号此后一律 `404 QUESTION_NOT_FOUND`，且新编号不会复用旧号。
 
 ## 六、目录
 
 ```
 app/
   config.py    环境配置（DEBATE_DB / AUTO_SEED / 上限）
-  db.py        SQLite 连接、schema、write_tx
+  db.py        SQLite 连接、schema（含候问三表）、write_tx/read_tx
   models.py    Pydantic v2 请求模型与校验
   solver.py    精确 CSP 求解 + 最小改名优化
   seed.py      内置演示剧情（canonical / infeasible 与各批次）
-  service.py   事务业务层：setup/register/swap/state/events
+  service.py   队名表事务层：setup/register/swap/state/events（setup/reset 连带清候问）
+  qna.py       候问事务层：提交/支持/同题（含撤销）/并查集分组/榜单/取题
   main.py      FastAPI 路由、异常处理、首页、lifespan 自动播种
 scripts/
-  live_check.py            真实 uvicorn HTTP 端到端实测
-  docs/live_check_transcript.txt  最近一次实测完整转录
-tests/         21 个 pytest 用例（含 10 轮真线程并发赛跑）
+  live_check.py            队名表真实 uvicorn HTTP 端到端实测
+  live_qna_check.py        候问端到端实测（含撤销同题、并发取题、三写并发）
+  docs/live_check_transcript.txt / docs/live_qna_transcript.txt  最近一次实测转录
+tests/         35 个 pytest 用例（含多轮真线程并发赛跑）
 Dockerfile / docker-compose.yml / requirements.txt / .dockerignore
 REPORT.md      功能清单、实测结果、余项
 ```

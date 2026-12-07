@@ -51,6 +51,40 @@ CREATE TABLE IF NOT EXISTS meta (
     key         TEXT PRIMARY KEY,
     value       TEXT NOT NULL
 );
+
+-- 候问（观众向已上屏场次提交的问题）。id 由 SQLite AUTOINCREMENT 单调分配，
+-- 赛程重置 / 重新受理时整表清空（不重置 sqlite_sequence），旧编号此后查无此题。
+CREATE TABLE IF NOT EXISTS questions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id    TEXT NOT NULL,
+    audience_id TEXT NOT NULL,
+    text        TEXT NOT NULL,
+    asked_at    TEXT,                       -- 主持人取题成功时间（NULL = 未问）
+    asked_seq   INTEGER,                    -- 取题入账事件 seq（审计）
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 支持记录：同一观众对同一原题至多一条（同题组内去重在应用层按连通分量判断）
+CREATE TABLE IF NOT EXISTS question_supports (
+    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+    audience_id TEXT NOT NULL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (question_id, audience_id)
+);
+
+-- 同题关系（无向边，规范化为 low_id < high_id，去重）
+CREATE TABLE IF NOT EXISTS question_links (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    low_id      INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+    high_id     INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (low_id, high_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_questions_match ON questions(match_id);
+CREATE INDEX IF NOT EXISTS idx_supports_audience ON question_supports(audience_id);
+CREATE INDEX IF NOT EXISTS idx_links_low ON question_links(low_id);
+CREATE INDEX IF NOT EXISTS idx_links_high ON question_links(high_id);
 """
 
 
@@ -85,6 +119,21 @@ def init_db(conn: sqlite3.Connection | None = None, db_path: str | None = None) 
 def write_tx(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     """立即获取写锁的事务上下文；异常回滚，正常提交（入账）。"""
     conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+        conn.execute("COMMIT")
+    except BaseException:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+
+
+@contextmanager
+def read_tx(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """只读快照事务：榜单等多表读取取自同一份已入账状态，读期间不被写者撕裂。"""
+    conn.execute("BEGIN")
     try:
         yield conn
         conn.execute("COMMIT")

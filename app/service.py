@@ -171,7 +171,11 @@ def setup_competition(payload: SetupIn | dict, db_path: str | None = None,
     try:
         db.init_db(conn)
         with db.write_tx(conn) as c:
-            # 新的受理整单替换旧赛况；删除与写入在同一事务，求解失败即整体回滚
+            # 新的受理整单替换旧赛况；删除与写入在同一事务，求解失败即整体回滚。
+            # 候问/支持/同题关系随旧赛程一并清空：旧问题编号此后查无此题。
+            c.execute("DELETE FROM question_supports")
+            c.execute("DELETE FROM question_links")
+            c.execute("DELETE FROM questions")
             c.execute("DELETE FROM events")
             c.execute("DELETE FROM team_names")
             c.execute("DELETE FROM matches")
@@ -234,10 +238,13 @@ def reset_state(db_path: str | None = None) -> dict[str, Any]:
     try:
         db.init_db(conn)
         with db.write_tx(conn) as c:
-            for table in ("events", "team_names", "matches", "teams", "meta"):
+            # 候问数据随赛程清空；不重置 questions 的 AUTOINCREMENT 序列，
+            # 清空后旧问题编号永久失效（不会被新问题复用）。
+            for table in ("question_supports", "question_links", "questions",
+                          "events", "team_names", "matches", "teams", "meta"):
                 c.execute(f"DELETE FROM {table}")
             c.execute("DELETE FROM sqlite_sequence WHERE name='events'")
-        return {"ok": True, "message": "已清空全部赛况与队名表"}
+        return {"ok": True, "message": "已清空全部赛况、队名表与候问数据"}
     finally:
         conn.close()
 

@@ -1,0 +1,102 @@
+==============================================================================
+辩论赛候问服务 · 端到端实测（真实 uvicorn + HTTP）
+项目根: /workspace  Python: /usr/bin/python3
+DB: /tmp/debate-qna-live-3ud6q0nl/live.db  Base: http://127.0.0.1:41003
+==============================================================================
+
+[0] 健康检查与交互文档
+  [PASS] healthz ok
+  [PASS] /docs 可访问
+
+[1] 播种并上屏 m1（候问只受理已上屏场次）
+  [PASS] seed 200
+  [PASS] m1 上屏登记
+  [PASS] 未上屏场提交被拒 409 MATCH_NOT_SCREENED
+
+[2] 观众提交三道候问（两道同义）
+  原题编号: q1=1, q2=2, q3=3
+  [PASS] 编号单调递增
+
+[3] 观众支持与同题组去重
+  [PASS] 支持 q1(v1)
+  [PASS] 支持 q1(v2)
+  [PASS] 标同题 q1-q2 成功
+  [PASS] 同组重复支持幂等且不计数
+  [PASS] v3 支持 q2 入账
+  [PASS] v4 支持 q3
+--- 候问榜（应：组q1=3人在前，组q3=1人在后） ---
+[
+  [
+    1,
+    3,
+    2
+  ],
+  [
+    3,
+    1,
+    1
+  ]
+]
+  [PASS] 榜单按支持人数降序
+  [PASS] 同题组含两道原题且观众去重为 3
+
+[4] 主持人取题：成功即已问，整组下榜，组内再取退回
+  [PASS] 取 q1 成功并记已问
+  [PASS] q1 组整组下榜，仅 q3 在榜
+  [PASS] 直接取同组 q2 被退回 409 QUESTION_GROUP_ALREADY_ASKED
+  [PASS] 重复取 q1 被退回 409 QUESTION_ALREADY_ASKED
+
+[5] 实测撤销同题关系：拆组后没有题问过的组恢复上榜
+  [PASS] 撤销关系 link_id=1
+--- 撤销后榜单 ---
+[
+  [
+    2,
+    1,
+    1,
+    false
+  ],
+  [
+    3,
+    1,
+    1,
+    false
+  ]
+]
+  [PASS] q2 拆出后恢复上榜（q1 仍隐藏，q3 在榜）
+  [PASS] 隐藏组只剩 q1 一个
+  [PASS] 拆组后 q2 可以正常取题
+  [PASS] 重复撤销返回 404 LINK_NOT_FOUND
+
+[6] 实测并发取题：6 线程屏障同时取同一道新题，恰好一次成功
+  成功=[2] 被拒=[(4, 'QUESTION_ALREADY_ASKED'), (3, 'QUESTION_ALREADY_ASKED'), (0, 'QUESTION_ALREADY_ASKED'), (5, 'QUESTION_ALREADY_ASKED'), (1, 'QUESTION_ALREADY_ASKED')]
+  [PASS] 并发取题恰好 1 次成功
+  [PASS] 其余 5 次均为 QUESTION_ALREADY_ASKED
+  [PASS] 库内已问记录恰好 3 条（q1/q2/q4）
+
+[7] 支持/同题/取题三写并发：两种入账顺序终态都自洽（3 轮）
+  轮0: {'link': {'status': 200}, 'pick': {'status': 200, 'code': None}, 'support': {'status': 200}}
+  [PASS] 轮0 三笔写全部成功入账
+  [PASS] 轮0 同组 qb 再取被整组退回
+  [PASS] 轮0 qa/qb 下榜且独立题 qc 在榜
+  轮1: {'link': {'status': 200}, 'support': {'status': 200}, 'pick': {'status': 200, 'code': None}}
+  [PASS] 轮1 三笔写全部成功入账
+  [PASS] 轮1 同组 qb 再取被整组退回
+  [PASS] 轮1 qa/qb 下榜且独立题 qc 在榜
+  轮2: {'pick': {'status': 200, 'code': None}, 'link': {'status': 200}, 'support': {'status': 200}}
+  [PASS] 轮2 三笔写全部成功入账
+  [PASS] 轮2 同组 qb 再取被整组退回
+  [PASS] 轮2 qa/qb 下榜且独立题 qc 在榜
+
+[8] 审计事件流（候问相关；须在清空之前检查）
+  出现的事件类型: question_link_undone, question_linked, question_pick_rejected, question_picked, question_submitted, question_supported
+  [PASS] 候问各写操作均有审计留痕
+
+[9] 清空赛程后旧问题编号失效
+  [PASS] reset 200
+  [PASS] 旧编号支持被拒 404 QUESTION_NOT_FOUND
+  [PASS] 榜单已空
+
+==============================================================================
+实测完成：全部断言通过
+==============================================================================

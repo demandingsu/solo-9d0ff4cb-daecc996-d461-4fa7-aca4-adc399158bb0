@@ -111,3 +111,44 @@ class ErrorBody(BaseModel):
 
 class SeedIn(BaseModel):
     scenario: Literal["canonical", "infeasible"] = "canonical"
+
+
+# --------------------------------------------------------------------------- #
+# 候问 / 同题 / 支持 / 取题
+# --------------------------------------------------------------------------- #
+
+class QuestionIn(BaseModel):
+    """观众向已上屏场次提交候问。"""
+
+    match_id: str = Field(min_length=1, max_length=64, description="候问所属场次（必须已上屏）")
+    audience_id: str = Field(min_length=1, max_length=64, description="观众编号")
+    text: str = Field(min_length=1, max_length=500, description="问题文本")
+
+    @field_validator("match_id", "audience_id", "text")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("不能为空字符串")
+        return v
+
+
+class SupportIn(BaseModel):
+    """观众用本人编号支持一道已有候问（原题）。"""
+
+    audience_id: str = Field(min_length=1, max_length=64, description="观众编号")
+
+    @field_validator("audience_id")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("不能为空字符串")
+        return v
+
+
+class QuestionLinkIn(BaseModel):
+    """导播把两道原题标为同题（无向关系）。"""
+
+    question_id_a: int = Field(gt=0)
+    question_id_b: int = Field(gt=0)

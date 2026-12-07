@@ -56,7 +56,8 @@ def start_server(db_path: Path, port: int) -> subprocess.Popen:
     env = os.environ.copy()
     env["DEBATE_DB"] = str(db_path)
     env["AUTO_SEED"] = "0"
-    env["PYTHONPATH"] = str(ROOT)
+    # 保留调用方已有的 PYTHONPATH（本机依赖可能装在仓库 .pylibs；容器内为空不影响）
+    env["PYTHONPATH"] = str(ROOT) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     log_f = open(log_path, "wb")  # 进程日志句柄，随脚本退出释放
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app",
